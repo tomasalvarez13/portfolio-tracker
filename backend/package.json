@@ -12,6 +12,7 @@
     "verify:snapshots": "node scripts/verify-snapshots.mjs",
     "verify:cartola": "node scripts/verify-cartola.mjs",
     "verify:queue": "node scripts/verify-queue.mjs",
+    "verify:batch": "node scripts/verify-batch.mjs",
     "verify:admin": "node scripts/verify-admin.mjs",
     "verify:analytics": "node scripts/verify-analytics.mjs"
   },

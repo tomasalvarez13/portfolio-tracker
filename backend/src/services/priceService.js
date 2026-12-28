@@ -27,14 +27,13 @@ export class NoDataError extends Error {
 
 // ─── Dólar ────────────────────────────────────────────────────────────────────
 
-/**
- * Guarda el dólar observado de todo un rango. Devuelve un Map fecha -> usd_clp.
- *
- * Es el mismo request que refreshDolar: mindicador devuelve la serie completa y
- * antes se descartaba todo menos el primer punto.
- */
+/** Pide el dólar observado de todo un rango y lo guarda. Map fecha -> usd_clp. */
 export async function refreshDolarRango(since, until) {
-  const serie = await fetchSerieDolar(since, until);
+  return guardarDolar(await fetchSerieDolar(since, until));
+}
+
+/** Guarda una serie [{date, usd_clp}] del dólar. Devuelve un Map fecha -> usd_clp. */
+export async function guardarDolar(serie) {
   if (serie.length === 0) return new Map();
 
   await query(
@@ -63,7 +62,14 @@ export async function resolverDolar(since, until) {
   } catch {
     // Sin red se sigue con lo que ya esté guardado.
   }
+  return resolverDolarGuardado(since, until, mapa);
+}
 
+/**
+ * Lo mismo que resolverDolar pero sin salir a la red: solo lo que ya está en la
+ * base, más lo que traiga `mapa`.
+ */
+export async function resolverDolarGuardado(since, until, mapa = new Map()) {
   const { rows } = await query(
     `SELECT date::text AS date, usd_clp FROM exchange_rates
      WHERE date <= $1 AND date >= $2::date - 60 ORDER BY date`,

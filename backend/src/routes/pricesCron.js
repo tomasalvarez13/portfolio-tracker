@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { query } from '../config/db.js';
 import { snapshotAllUsers } from '../services/portfolioService.js';
 import { enqueue, runBatch, queueStatus, withPriceLock } from '../services/priceQueue.js';
+import { guardarLote } from '../services/priceBatch.js';
 import { todayCL } from '../utils/dates.js';
 
 const router = Router();
@@ -20,7 +21,8 @@ router.get('/pending', requireCronSecret, async (req, res) => {
   const today = todayCL();
   const { rows } = await query(
     `SELECT i.id, i.name, i.alias, i.ticker, i.type, i.currency,
-            i.api_source, i.external_id, i.meta
+            i.api_source, i.external_id, i.meta,
+            i.fetch_enabled, i.status, i.canonical_id
      FROM instruments i
      WHERE i.api_source != 'manual'
        AND NOT EXISTS (
@@ -36,50 +38,24 @@ router.get('/pending', requireCronSecret, async (req, res) => {
 });
 
 // POST /api/prices/batch
+// { prices?: [{instrument_id, date?, price_clp?, price_usd?, source?}],
+//   dolar?:  [{date, usd_clp}] }
+//
+// Carga precios obtenidos fuera del backend. La usa scripts/push-external-prices.mjs
+// desde GitHub Actions para las fuentes que no le responden a la IP de Render.
 router.post('/batch', requireCronSecret, async (req, res) => {
-  const { prices } = req.body;
-  if (!Array.isArray(prices) || prices.length === 0) {
-    return res.status(400).json({ error: 'prices[] es obligatorio y debe ser un array no vacío' });
+  const { prices = [], dolar = [] } = req.body;
+  if (!Array.isArray(prices) || !Array.isArray(dolar) || prices.length + dolar.length === 0) {
+    return res.status(400).json({ error: 'Indica prices[] o dolar[] (al menos uno no vacío)' });
   }
-
-  const today = todayCL();
-
-  const { rows: dolarRows } = await query(
-    'SELECT usd_clp FROM exchange_rates ORDER BY date DESC LIMIT 1'
-  );
-  const usdClp = dolarRows[0] ? Number(dolarRows[0].usd_clp) : null;
-
-  const ok = []; const failed = [];
-
-  for (const p of prices) {
-    const { instrument_id, price_clp, price_usd, date, source = 'scraper' } = p;
-    if (!instrument_id) { failed.push({ ...p, error: 'instrument_id requerido' }); continue; }
-    try {
-      let clp = price_clp ?? null;
-      let usd = price_usd ?? null;
-      if (clp == null && usd != null && usdClp) clp = usd * usdClp;
-      if (usd == null && clp != null && usdClp) usd = clp / usdClp;
-
-      await query(
-        `INSERT INTO prices (instrument_id, date, price_clp, price_usd, source, is_stale)
-         VALUES ($1, $2, $3, $4, $5, FALSE)
-         ON CONFLICT (instrument_id, date)
-         DO UPDATE SET price_clp  = EXCLUDED.price_clp,
-                       price_usd  = EXCLUDED.price_usd,
-                       source     = EXCLUDED.source,
-                       is_stale   = FALSE,
-                       fetched_at = NOW()`,
-        [instrument_id, date || today, clp, usd, source]
-      );
-      ok.push(instrument_id);
-    } catch (e) {
-      failed.push({ instrument_id, error: e.message });
-    }
+  try {
+    const r = await guardarLote({ prices, dolar });
+    try { await snapshotAllUsers(todayCL()); } catch (e) { console.error('[prices/batch] snapshot:', e.message); }
+    res.json({ ...r, date: todayCL() });
+  } catch (e) {
+    console.error('[prices/batch]', e.message);
+    res.status(500).json({ error: e.message });
   }
-
-  try { await snapshotAllUsers(today); } catch {}
-
-  res.json({ ok: ok.length, failed: failed.length, date: today, failures: failed });
 });
 
 // ─── COLA DE PRECIOS ──────────────────────────────────────────────────────────
