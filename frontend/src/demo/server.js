@@ -121,31 +121,28 @@ function rentabilidad(s, from, to) {
   };
 }
 
+// Cada mes se mide desde el cierre del anterior, igual que en el backend
+// (computeMonthlyFromSeries): el primero del rango parte de su primer punto.
 function monthlyRentabilidad(s, from, to) {
-  const snaps = snapshots(s, from, to);
-  if (!snaps.length) return [];
   const byMonth = new Map();
-  for (const x of snaps) {
+  for (const x of snapshots(s, from, to)) {
     const ym = x.date.slice(0, 7);
-    const cur = byMonth.get(ym) || { first: x, last: x };
-    if (x.date < cur.first.date) cur.first = x;
-    if (x.date > cur.last.date) cur.last = x;
-    byMonth.set(ym, cur);
+    if (!byMonth.has(ym)) byMonth.set(ym, { first: x });
+    byMonth.get(ym).last = x;
   }
-  return [...byMonth.entries()].sort().map(([ym, { first, last }]) => {
-    const [y, m] = ym.split('-').map(Number);
-    const monthEnd = new Date(y, m, 0);
-    const { neto } = netAportes(
-      s, `${ym}-01`,
-      `${monthEnd.getFullYear()}-${String(monthEnd.getMonth() + 1).padStart(2, '0')}-${String(monthEnd.getDate()).padStart(2, '0')}`
-    );
-    const base = first.total_clp + neto;
-    const rentClp = last.total_clp - first.total_clp - neto;
+
+  let cierre = null;
+  return [...byMonth.entries()].map(([ym, { first, last }]) => {
+    const inicio = cierre || first;
+    cierre = last;
+    const neto = s.movements
+      .filter((m) => m.date > inicio.date && m.date <= last.date)
+      .reduce((acc, m) => acc + (m.type === 'aporte' ? 1 : -1) * Number(m.amount_clp || 0), 0);
     return {
       mes: ym,
-      rentabilidad_pct: base > 0 ? (rentClp / base) * 100 : null,
-      rentabilidad_clp: rentClp,
-      valor_inicial_clp: first.total_clp,
+      rentabilidad_pct: twr(s, inicio.date, last.date).twr_pct,
+      rentabilidad_clp: last.total_clp - inicio.total_clp - neto,
+      valor_inicial_clp: inicio.total_clp,
       valor_final_clp: last.total_clp,
       aportes_netos_clp: neto,
     };
@@ -157,7 +154,7 @@ function twr(s, from, to) {
   if (snaps.length < 2) return { twr_pct: null, error: 'No hay suficientes snapshots en el rango' };
 
   const movs = s.movements
-    .filter((m) => m.instrument_id == null && m.date > from && m.date <= to)
+    .filter((m) => m.date > from && m.date <= to)
     .sort((a, b) => a.date.localeCompare(b.date));
 
   const snapBefore = (date) => {

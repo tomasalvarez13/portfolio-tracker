@@ -73,6 +73,65 @@ export function computeTWRFromSeries(puntos) {
 }
 
 /**
+ * Asigna cada flujo a un punto de la serie.
+ *
+ * El flujo va al primer punto de su fecha o posterior: si ese día no hubo
+ * snapshot, el aporte recién aparece en el valor del siguiente, y es ahí donde
+ * hay que descontarlo. Los del día del primer punto (o antes) ya están en el
+ * valor inicial, así que no son flujo del período. Los posteriores al último
+ * punto todavía no se reflejan en ningún valor.
+ *
+ * @param {{date:string, value:number}[]} puntos  ordenados por fecha
+ * @param {{date:string, amount:number}[]} flujos  amount con signo (+ aporte, − retiro)
+ */
+export function conFlujos(puntos, flujos) {
+  const serie = puntos.map((p) => ({ ...p, flow: 0 }));
+  for (const f of flujos) {
+    if (!serie.length || f.date <= serie[0].date) continue;
+    const destino = serie.find((p) => p.date >= f.date);
+    if (destino) destino.flow += Number(f.amount);
+  }
+  return serie;
+}
+
+/**
+ * Rentabilidad de cada mes de una serie que ya trae sus flujos.
+ *
+ * El mes se mide desde el CIERRE del mes anterior, no desde su primer punto:
+ * si no, se pierde lo que se movió entre los dos y un aporte hecho antes del
+ * primer punto se descuenta sin haber entrado en la base. El primer mes no
+ * tiene cierre previo y parte de su primer punto.
+ *
+ * El % es TWR, el mismo cálculo de la tarjeta del rango. Así los meses componen
+ * el TWR total y su suma en CLP es la ganancia total del rango.
+ */
+export function computeMonthlyFromSeries(serie) {
+  const porMes = new Map();
+  for (const p of serie) {
+    const ym = p.date.slice(0, 7);
+    if (!porMes.has(ym)) porMes.set(ym, []);
+    porMes.get(ym).push(p);
+  }
+
+  let cierrePrevio = null;
+  return [...porMes.entries()].map(([mes, puntos]) => {
+    const tramo = cierrePrevio ? [cierrePrevio, ...puntos] : puntos;
+    const inicio = tramo[0];
+    const fin = tramo[tramo.length - 1];
+    const neto = tramo.slice(1).reduce((s, p) => s + p.flow, 0);
+    cierrePrevio = fin;
+    return {
+      mes,
+      rentabilidad_pct: computeTWRFromSeries(tramo).twr_pct,
+      rentabilidad_clp: fin.value - inicio.value - neto,
+      valor_inicial_clp: inicio.value,
+      valor_final_clp: fin.value,
+      aportes_netos_clp: neto,
+    };
+  });
+}
+
+/**
  * Trae los snapshots por (custodio, activo) y fecha, que es el grano más fino
  * donde las unidades son comparables entre sí.
  */

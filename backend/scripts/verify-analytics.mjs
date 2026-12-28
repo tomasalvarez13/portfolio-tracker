@@ -10,7 +10,7 @@ if (!/localhost|127\.0\.0\.1/.test(DB)) {
 }
 
 const { query, pool } = await import('../src/config/db.js');
-const { computeTWRFromSeries, byCustodian, byInstrument, availableRange } =
+const { computeTWRFromSeries, computeMonthlyFromSeries, conFlujos, byCustodian, byInstrument, availableRange } =
   await import('../src/services/analyticsService.js');
 const { addDays } = await import('../src/utils/dates.js');
 
@@ -63,6 +63,28 @@ try {
 
   check('un solo punto no alcanza', computeTWRFromSeries([{ date: 'x', value: 1, flow: 0 }]).twr_pct, null);
   check('serie vacía no revienta', computeTWRFromSeries([]).twr_pct, null);
+
+  console.log('\n— rentabilidad mensual: se mide desde el cierre del mes anterior');
+  const serieMes = conFlujos([
+    { date: '2026-02-10', value: 1000 },
+    { date: '2026-02-28', value: 1100 },
+    { date: '2026-03-02', value: 1610 },   // entraron 500 y subió 10
+    { date: '2026-03-31', value: 1610 },
+    { date: '2026-04-06', value: 1410 },   // salieron 200 el 04, día sin punto
+  ], [
+    { date: '2026-02-10', amount: 1000 },  // ya está en el valor inicial
+    { date: '2026-03-02', amount: 500 },
+    { date: '2026-04-04', amount: -200 },
+  ]);
+  const meses = computeMonthlyFromSeries(serieMes);
+  check('un mes por fila', meses.map((m) => m.mes).join(), '2026-02,2026-03,2026-04');
+  check('el primer mes parte de su primer punto', r2(meses[0].rentabilidad_pct), 10);
+  check('el aporte del primer punto del mes no resta', meses[1].rentabilidad_clp, 10);
+  check('y el % sale sobre el cierre anterior', r2(meses[1].rentabilidad_pct), 0.91);
+  check('un retiro en un día sin punto no es pérdida', meses[2].rentabilidad_clp, 0);
+  check('los meses componen el TWR total',
+    r2((meses.reduce((a, m) => a * (1 + m.rentabilidad_pct / 100), 1) - 1) * 100),
+    r2(computeTWRFromSeries(serieMes).twr_pct));
 
   console.log('\n— los flujos se derivan de las unidades, no de movements');
   // Escenario controlado: un activo en un custodio, tres días.
