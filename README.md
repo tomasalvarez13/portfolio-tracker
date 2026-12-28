@@ -20,7 +20,7 @@ frontend/   SPA React con 4 secciones (Resumen, Posiciones, Rentabilidad, Mercad
 
 | Instrumento | Fuente | Estado |
 |---|---|---|
-| Dólar observado | mindicador.cl | ✅ |
+| Dólar observado | SII (respaldo: mindicador.cl) | ✅ |
 | Bitcoin | CoinGecko | ✅ |
 | Acciones/ETF USA | Yahoo Finance | ✅ |
 | Fondos Fintual | CMF (admin 76810627) | ✅ -0.001% |
@@ -61,6 +61,15 @@ cd backend && npm run fetch:prices
 
 `node-cron` corre el fetch + snapshot diario (default 08:30 L-V, `America/Santiago`).
 Configurable con `PRICE_CRON_SCHEDULE` / `CRON_TIMEZONE`. Desactivable con `RUN_CRON=false`.
+
+En producción lo dispara GitHub Actions (`.github/workflows/daily-prices.yml`). Los fondos (CMF),
+las AFP y el dólar (SII) se piden desde ahí y no desde el backend, porque la CMF le responde 403 a
+la IP de Render; `backend/scripts/push-external-prices.mjs` los manda a `POST /api/prices/batch`.
+
+Para rellenar huecos de más de 15 días:
+```bash
+gh workflow run daily-prices.yml -f lookback_days=60
+```
 
 ## Multi-usuario
 

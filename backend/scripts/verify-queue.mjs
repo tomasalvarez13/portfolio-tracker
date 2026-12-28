@@ -192,7 +192,7 @@ try {
   // Es la razón de fondo del cambio: price_gaps solo descarta un día si hay
   // precio con is_stale=FALSE, así que una fecha tapada con carry-forward se
   // vuelve a listar para siempre y su job se reabre en cada corrida.
-  const { upsertPrice, carryForward, resolverDolar } = await import('../src/services/priceService.js');
+  const { upsertPrice, carryForward, resolverDolarGuardado } = await import('../src/services/priceService.js');
   const hueco = dates.addDays(hoy, -1);
   await query('DELETE FROM prices WHERE instrument_id=$1', [rotoB]);
   await query(`INSERT INTO prices (instrument_id, date, price_clp, price_usd, source)
@@ -211,13 +211,12 @@ try {
   console.log('\n— el tipo de cambio es el de la fecha, no el de hoy');
   // Llenar ventanas completas escribe muchos días pasados: convertirlos todos al
   // dólar de hoy los deja mal por lo que se haya movido el tipo de cambio.
-  // Fechas viejas a propósito: la serie de mindicador cubre el año en curso, así
-  // que en 2019 el resolutor solo puede usar lo que hay en la base. Sin eso el
-  // dato real del día tapa el caso que se quiere probar.
+  // Con resolverDolarGuardado y no resolverDolar: el SII publica también los años
+  // pasados, y el dato real taparía el caso que se quiere probar.
   const d1 = '2019-03-01', d2 = '2019-03-05';
   await query(`INSERT INTO exchange_rates (date, usd_clp) VALUES ($1,800),($2,900)
                ON CONFLICT (date) DO UPDATE SET usd_clp=EXCLUDED.usd_clp`, [d1, d2]);
-  const usdEn = await resolverDolar(d1, d2);
+  const usdEn = await resolverDolarGuardado(d1, d2);
   check('usa el dólar exacto de la fecha', usdEn(d1), 800);
   check('y el de la otra fecha', usdEn(d2), 900);
   check('un día sin dato toma el anterior', usdEn('2019-03-02'), 800);

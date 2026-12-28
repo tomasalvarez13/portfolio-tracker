@@ -35,6 +35,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --omit=dev --ignore-scripts
+        working-directory: backend
+
+      # La CMF le responde 403 a la IP de Render, así que los valores cuota y el
+      # dólar se piden desde acá y se le mandan al backend. Va ANTES de encolar:
+      # las fechas que quedan cargadas ya no se encolan, y el resto de la corrida
+      # convierte monedas con el dólar al día.
+      #
+      # Si falla no corta la corrida: acciones y crypto no dependen de esto. El
+      # último step la deja en rojo igual, para que no pase inadvertido.
+      - name: Fondos, AFP y dólar
+        id: externos
+        continue-on-error: true
+        timeout-minutes: 12
+        working-directory: backend
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          LOOKBACK: ${{ github.event.inputs.lookback_days || '15' }}
+        run: node scripts/push-external-prices.mjs
+
       - name: Encolar lo que falta
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
@@ -201,3 +228,9 @@ jobs:
           else
             echo "sin instrumentos agotados"
           fi
+
+      - name: Fallar si no se cargaron fondos, AFP o dólar
+        if: always() && steps.externos.outcome == 'failure'
+        run: |
+          echo "::error::Alguna fuente externa falló: ver el step 'Fondos, AFP y dólar'"
+          exit 1
