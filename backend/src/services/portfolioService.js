@@ -2,7 +2,7 @@
 // resumen del día y cálculo de rentabilidad (total y sobre lo invertido).
 
 import { query } from '../config/db.js';
-import { computeTWRFromSeries } from './analyticsService.js';
+import { computeTWRFromSeries, computeMonthlyFromSeries, conFlujos } from './analyticsService.js';
 import { todayCL } from '../utils/dates.js';
 
 
@@ -417,6 +417,28 @@ export async function getRentabilidad(userId, from, to) {
   };
 }
 
+/** Aportes y retiros posteriores a `from` y hasta `to`, sin signo. */
+async function flujosDelRango(userId, from, to) {
+  const { rows } = await query(
+    `SELECT date, type, COALESCE(amount_clp, 0) AS amount_clp
+     FROM movements
+     WHERE user_id = $1 AND date > $2 AND date <= $3
+     ORDER BY date ASC`,
+    [userId, from, to]
+  );
+  return rows;
+}
+
+function serieConFlujos(snapshots, movs) {
+  return conFlujos(
+    snapshots.map((s) => ({ date: s.date, value: s.total_clp })),
+    movs.map((m) => ({
+      date: toISODate(m.date),
+      amount: (m.type === 'aporte' ? 1 : -1) * Number(m.amount_clp),
+    }))
+  );
+}
+
 /**
  * Time-Weighted Return (TWR) — método estándar de la industria.
  * Divide el período en sub-períodos por cada movimiento (aporte/retiro),
@@ -434,32 +456,14 @@ export async function computeTWR(userId, from, to) {
     return { twr_pct: null, error: 'No hay suficientes snapshots en el rango' };
   }
 
-  // 2. Movimientos (aportes/retiros a nivel portafolio) en el rango
-  const { rows: movs } = await query(
-    `SELECT date, type, COALESCE(amount_clp, 0) AS amount_clp
-     FROM movements
-     WHERE user_id = $1 AND instrument_id IS NULL
-       AND date > $2 AND date <= $3
-     ORDER BY date ASC`,
-    [userId, from, to]
-  );
+  // 2. Movimientos del rango. Van todos, tengan o no instrumento: un retiro
+  //    cargado contra un fondo saca plata del portafolio igual que uno general.
+  const movs = await flujosDelRango(userId, from, to);
 
   // 3. La serie de puntos con su flujo del día, que es lo que necesita el TWR.
-  //    Antes esto armaba los sub-períodos a mano acá; ahora el cálculo vive en
-  //    computeTWRFromSeries y lo comparten los tres niveles: portafolio,
-  //    custodio y activo.
-  const flujoPorFecha = new Map();
-  for (const m of movs) {
-    const d = toISODate(m.date);
-    const signo = m.type === 'aporte' ? 1 : -1;
-    flujoPorFecha.set(d, (flujoPorFecha.get(d) || 0) + signo * Number(m.amount_clp));
-  }
-
-  const puntos = snapshots.map((s) => ({
-    date: s.date,
-    value: s.total_clp,
-    flow: flujoPorFecha.get(s.date) || 0,
-  }));
+  //    El cálculo vive en computeTWRFromSeries y lo comparten los tres niveles:
+  //    portafolio, custodio y activo.
+  const puntos = serieConFlujos(snapshots, movs);
 
   const r = computeTWRFromSeries(puntos);
   const twr = r.twr_pct != null ? r.twr_pct / 100 : 0;
@@ -490,37 +494,6 @@ export async function computeTWR(userId, from, to) {
 export async function getMonthlyRentabilidad(userId, from, to) {
   const snaps = await getSnapshots(userId, from, to);
   if (snaps.length === 0) return [];
-
-  // Agrupar por mes (YYYY-MM): primer y último snapshot del mes
-  const byMonth = new Map();
-  for (const s of snaps) {
-    const ym = s.date.slice(0, 7);
-    const cur = byMonth.get(ym) || { first: s, last: s };
-    if (s.date < cur.first.date) cur.first = s;
-    if (s.date > cur.last.date) cur.last = s;
-    byMonth.set(ym, cur);
-  }
-
-  const result = [];
-  for (const [ym, { first, last }] of [...byMonth.entries()].sort()) {
-    // Rango del mes [primer día, último día] calculado de forma segura.
-    const [y, m] = ym.split('-').map(Number);
-    const monthStart = `${ym}-01`;
-    const monthEnd = toISODate(new Date(y, m, 0)); // día 0 del mes siguiente = último del actual
-    const { neto } = await netAportes(userId, monthStart, monthEnd);
-    const vi = first.total_clp;
-    const vf = last.total_clp;
-    const base = vi + neto;
-    const rentClp = vf - vi - neto;          // rentabilidad real (sin aportes)
-    const rentPct = base > 0 ? (rentClp / base) * 100 : null;
-    result.push({
-      mes: ym,
-      rentabilidad_pct: rentPct,
-      rentabilidad_clp: rentClp,
-      valor_inicial_clp: vi,
-      valor_final_clp: vf,
-      aportes_netos_clp: neto,
-    });
-  }
-  return result;
+  const movs = await flujosDelRango(userId, snaps[0].date, snaps[snaps.length - 1].date);
+  return computeMonthlyFromSeries(serieConFlujos(snaps, movs));
 }
