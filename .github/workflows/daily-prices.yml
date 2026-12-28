@@ -234,3 +234,29 @@ jobs:
         run: |
           echo "::error::Alguna fuente externa falló: ver el step 'Fondos, AFP y dólar'"
           exit 1
+
+      # GitHub apaga los schedule de un repo público tras 60 días sin actividad,
+      # y lo hace en silencio: en noviembre de 2026 dejó la app casi dos meses sin
+      # precios. Esto avisa antes. Desde el día 45 deja un warning en cada corrida,
+      # y los lunes la pone en rojo para que GitHub mande el mail: entre el día 45
+      # y el 59 siempre caen dos lunes. No todos los días, para no tapar una falla
+      # real de precios.
+      #
+      # Se mide desde el último commit de main. Cualquier cambio que se mergee
+      # reinicia la cuenta.
+      - name: Avisar si GitHub está por apagar el cron
+        if: always()
+        run: |
+          set -euo pipefail
+          DIAS=$(( ($(date +%s) - $(git log -1 --format=%ct)) / 86400 ))
+          echo "días desde el último commit: $DIAS"
+          if [ "$DIAS" -lt 45 ]; then exit 0; fi
+
+          MSG="El repo lleva $DIAS días sin cambios: a los 60 GitHub apaga esta tarea y los precios dejan de actualizarse. Mergear cualquier cambio a main reinicia la cuenta. Si ya se apagó: gh workflow enable daily-prices.yml"
+          echo "> [!WARNING]
+          > $MSG" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(date -u +%u)" = "1" ]; then
+            echo "::error::$MSG"
+            exit 1
+          fi
+          echo "::warning::$MSG"
